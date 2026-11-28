@@ -1,9 +1,11 @@
 import ast
 import io
 import re
+import tempfile
 from collections import Counter
 from pathlib import Path
 
+import gdown
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -19,7 +21,11 @@ st.set_page_config(
 # ----------------------------------------------------------------------------
 # KONSTANTA
 # ----------------------------------------------------------------------------
-DATA_FILE = "dataset_bersih_tokopedia_2025.csv"
+DATA_FILE = "dataset_bersih_tokopedia_2025.parquet"
+DATA_FILE_CSV = "dataset_bersih_tokopedia_2025.csv"
+MAX_BARIS = 150_000  # batasi baris agar muat di RAM Streamlit Cloud; isi 0 untuk memakai semua
+# ID file Google Drive (bagian di antara /d/ dan /view pada link berbagi).
+GDRIVE_FILE_ID = "1B1jHhgwXJ62eIs9SzeoyCSpCwbbJcuHp"
 KOLOM_WAJIB = ["rating_average", "teks_asli", "teks_bersih", "sentimen"]
 TOKO_TIDAK_TERDETEKSI = "Lainnya / Tidak Terdeteksi"
 URUTAN_SENTIMEN = ["positif", "netral", "negatif"]
@@ -85,8 +91,19 @@ def saring_token(tokens: list) -> list:
 
 @st.cache_data(show_spinner="Memuat dataset...")
 def muat_data(path: str | None, mentah: bytes | None) -> pd.DataFrame:
-    sumber = io.BytesIO(mentah) if mentah is not None else path
-    df = pd.read_csv(sumber)
+    if mentah is None and str(path).endswith(".parquet"):
+        df = pd.read_parquet(path)
+    else:
+        sumber = io.BytesIO(mentah) if mentah is not None else path
+        potongan = []
+        for ch in pd.read_csv(sumber, usecols=KOLOM_WAJIB, chunksize=100_000):
+            ch["teks_asli"] = ch["teks_asli"].astype(str).str.slice(0, 300)
+            ch["teks_bersih"] = ch["teks_bersih"].astype(str).str.slice(0, 300)
+            potongan.append(ch)
+        df = pd.concat(potongan, ignore_index=True)
+
+    if MAX_BARIS and len(df) > MAX_BARIS:
+        df = df.sample(n=MAX_BARIS, random_state=42).reset_index(drop=True)
 
     kurang = [k for k in KOLOM_WAJIB if k not in df.columns]
     if kurang:
@@ -97,15 +114,14 @@ def muat_data(path: str | None, mentah: bytes | None) -> pd.DataFrame:
     df["rating_average"] = df["rating_average"].fillna(df["rating_average"].mean())
     df["nama_toko"] = df["teks_asli"].apply(ekstrak_nama_toko)
     df["token"] = df["teks_bersih"].apply(lambda t: saring_token(ke_token(t)))
+    df = df.drop(columns=["teks_bersih"])
     return df
 
 
 def cari_file_data() -> str | None:
-    kandidat = [
-        Path(__file__).parent / DATA_FILE,
-        Path(__file__).parent / "data" / DATA_FILE,
-        Path(DATA_FILE),
-    ]
+    kandidat = []
+    for nama in (DATA_FILE, DATA_FILE_CSV):
+        kandidat += [Path(__file__).parent / nama, Path(__file__).parent / "data" / nama, Path(nama)]
     for p in kandidat:
         if p.exists():
             return str(p)
@@ -115,7 +131,36 @@ def cari_file_data() -> str | None:
 # ----------------------------------------------------------------------------
 # SUMBER DATA (file di repo, atau unggah manual sebagai cadangan)
 # ----------------------------------------------------------------------------
+@st.cache_resource(show_spinner="Mengunduh dataset dari Google Drive (pertama kali, bisa beberapa menit)...")
+def unduh_gdrive(file_id: str) -> str | None:
+    import tempfile
+
+    import gdown
+
+    tujuan = Path(tempfile.gettempdir()) / "dataset_tokopedia_gdrive.csv"
+    if not tujuan.exists() or tujuan.stat().st_size == 0:
+        hasil = gdown.download(id=file_id, output=str(tujuan), quiet=True)
+        if hasil is None:
+            return None
+    return str(tujuan)
+
+
+def ambil_id_drive() -> str:
+    try:
+        dari_secrets = st.secrets.get("GDRIVE_FILE_ID", "")
+    except Exception:
+        dari_secrets = ""
+    kandidat = dari_secrets or GDRIVE_FILE_ID
+    return "" if kandidat.startswith("ISI_ID") else kandidat
+
+
 path_data = cari_file_data()
+if path_data is None and ambil_id_drive():
+    path_data = unduh_gdrive(ambil_id_drive())
+    if path_data is None:
+        st.sidebar.error(
+            "Gagal mengunduh dari Google Drive. Pastikan akses file: 'Siapa saja yang memiliki link'."
+        )
 unggahan = None
 if path_data is None:
     st.sidebar.warning(f"File `{DATA_FILE}` tidak ada di repositori.")
