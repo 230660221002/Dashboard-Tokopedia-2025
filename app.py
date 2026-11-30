@@ -5,9 +5,14 @@ from collections import Counter
 from pathlib import Path
 
 import gdown
+import matplotlib
+import matplotlib.pyplot as plt
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from wordcloud import WordCloud
+
+matplotlib.use("Agg")
 
 st.set_page_config(page_title="Dashboard Tokopedia 2025", layout="wide")
 
@@ -18,7 +23,6 @@ KOLOM_WAJIB = ["rating_average", "teks_asli", "teks_bersih", "sentimen"]
 MAX_BARIS = 150_000      # batas baris agar muat di RAM Streamlit Cloud, isi 0 untuk semua
 MAX_TITIK_STRIP = 2_000  # batas titik pada plot sebaran agar halaman tidak berat
 MAX_BARIS_WC = 20_000    # batas baris untuk hitung frekuensi kata
-TOP_KATA = 20            # jumlah kata teratas pada grafik frekuensi kata
 MAX_CONTOH = 50          # batas ulasan yang ditampilkan saat grafik diklik
 TIDAK_TERDETEKSI = "Lainnya / Tidak Terdeteksi"
 POLA_TOKO = re.compile(r"(?:belanja|berbelanja)\s+di\s+([^.,\n'\]]+)", re.IGNORECASE)
@@ -267,7 +271,7 @@ with col_right:
 col_bot1, col_bot2 = st.columns(2)
 
 with col_bot1:
-    # Plot 3: Frekuensi Kata (pengganti word cloud agar bisa diklik)
+    # Plot 3: Word Cloud (tetap seperti semula)
     try:
         sentimen_wc = (
             "negatif" if selected_sentimen == "netral"
@@ -276,30 +280,20 @@ with col_bot1:
         kata_bersih = dapatkan_kata_bersih(df_filtered, sentimen_wc)
 
         if kata_bersih:
-            top_kata = pd.DataFrame(Counter(kata_bersih).most_common(TOP_KATA), columns=["kata", "frekuensi"])
-            top_kata = top_kata.sort_values("frekuensi")
-            skala = "Reds" if sentimen_wc == "negatif" else "Viridis"
-            fig3 = px.bar(
-                top_kata, x="frekuensi", y="kata", orientation="h",
-                color="frekuensi", color_continuous_scale=skala,
-                labels={"frekuensi": "Frekuensi", "kata": "Kata"},
-                title=f"Kata Teratas Ulasan ({sentimen_wc.capitalize()})",
-            )
-            ev3 = st.plotly_chart(rapikan(fig3, 520), key="plot_kata",
-                                  on_select="rerun", selection_mode="points",
-                                  use_container_width=True)
-            pts = titik_terpilih(ev3)
-            if pts:
-                kata = pts[0].get("y")
-                df_kata = df_filtered[
-                    (df_filtered["sentimen"] == sentimen_wc)
-                    & df_filtered["teks_bersih"].str.contains(re.escape(str(kata)), case=False, na=False)
-                ]
-                tampilkan_ulasan(f"Ulasan yang memuat kata \"{kata}\"", df_kata)
+            frekuensi_kata = Counter(kata_bersih)
+            colormap_wc = "flare" if sentimen_wc == "negatif" else "viridis"
+            wordcloud = WordCloud(width=600, height=350, background_color="white",
+                                  colormap=colormap_wc, max_words=60).generate_from_frequencies(frekuensi_kata)
+            fig3, ax3 = plt.subplots(figsize=(10, 6))
+            ax3.imshow(wordcloud, interpolation="bilinear")
+            ax3.set_title(f"Awan Kata Ulasan ({sentimen_wc.capitalize()})", fontsize=14, fontweight="bold")
+            ax3.axis("off")
+            st.pyplot(fig3)
+            plt.close(fig3)
         else:
-            st.info("Data ulasan tidak cukup untuk menampilkan grafik kata.")
+            st.info("Data ulasan tidak cukup untuk menampilkan Word Cloud.")
     except Exception as e:
-        st.error(f"Gagal memuat grafik kata: {e}")
+        st.error(f"Gagal memuat Word Cloud: {e}")
 
 with col_bot2:
     # Plot 4: Boxplot + titik (klik titik untuk melihat ulasan dengan rating dan sentimen itu)
