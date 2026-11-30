@@ -5,14 +5,9 @@ from collections import Counter
 from pathlib import Path
 
 import gdown
-import matplotlib
-import matplotlib.pyplot as plt
 import pandas as pd
-import seaborn as sns
+import plotly.express as px
 import streamlit as st
-from wordcloud import WordCloud
-
-matplotlib.use("Agg")
 
 st.set_page_config(page_title="Dashboard Tokopedia 2025", layout="wide")
 
@@ -21,10 +16,13 @@ GDRIVE_FILE_ID = "1B1jHhgwXJ62eIs9SzeoyCSpCwbbJcuHp"
 DATA_LOKAL = ["dataset_bersih_tokopedia_2025.csv", "data/dataset_bersih_tokopedia_2025.csv"]
 KOLOM_WAJIB = ["rating_average", "teks_asli", "teks_bersih", "sentimen"]
 MAX_BARIS = 150_000      # batas baris agar muat di RAM Streamlit Cloud, isi 0 untuk semua
-MAX_TITIK_STRIP = 2_000  # batas titik pada stripplot agar halaman tidak berat
-MAX_BARIS_WC = 20_000    # batas baris untuk word cloud
+MAX_TITIK_STRIP = 2_000  # batas titik pada plot sebaran agar halaman tidak berat
+MAX_BARIS_WC = 20_000    # batas baris untuk hitung frekuensi kata
+TOP_KATA = 20            # jumlah kata teratas pada grafik frekuensi kata
+MAX_CONTOH = 50          # batas ulasan yang ditampilkan saat grafik diklik
 TIDAK_TERDETEKSI = "Lainnya / Tidak Terdeteksi"
 POLA_TOKO = re.compile(r"(?:belanja|berbelanja)\s+di\s+([^.,\n'\]]+)", re.IGNORECASE)
+WARNA_SENTIMEN = {"positif": "#2ca02c", "netral": "#7f7f7f", "negatif": "#d62728"}
 
 
 # --- LOAD DATA ---
@@ -117,6 +115,42 @@ def dapatkan_kata_bersih(dataframe, filter_sentimen):
     return [kata for kata in semua_kata if kata not in stopwords_id and len(kata) > 2]
 
 
+# --- HELPER INTERAKSI KLIK ---
+def titik_terpilih(event):
+    """Ambil daftar titik yang diklik dari event st.plotly_chart, aman bila kosong."""
+    try:
+        return event.selection["points"]
+    except (AttributeError, KeyError, TypeError):
+        return []
+
+
+def tampilkan_ulasan(judul, dataframe):
+    """Panel detail yang muncul setelah sebuah elemen grafik diklik."""
+    with st.container(border=True):
+        st.markdown(f"**{judul}**")
+        if dataframe.empty:
+            st.info("Tidak ada ulasan yang cocok.")
+            return
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Jumlah ulasan", f"{len(dataframe):,}")
+        c2.metric("Rata-rata rating", f"{dataframe['rating_average'].mean():.2f}")
+        c3.metric("Sentimen dominan", dataframe["sentimen"].mode().iloc[0].capitalize())
+        contoh = dataframe[["sentimen", "rating_average", "teks_asli"]].head(MAX_CONTOH)
+        contoh.columns = ["Sentimen", "Rating", "Ulasan"]
+        st.dataframe(contoh, use_container_width=True, hide_index=True)
+
+
+def rapikan(fig, tinggi=420):
+    fig.update_layout(
+        height=tinggi,
+        margin=dict(l=10, r=10, t=50, b=10),
+        title_font=dict(size=16),
+        coloraxis_showscale=False,
+        showlegend=False,
+    )
+    return fig
+
+
 # --- SIDEBAR FILTERS ---
 st.sidebar.title("Filter Global Dashboard")
 toko_options = ["Semua Toko"] + sorted(
@@ -128,6 +162,7 @@ sentimen_options = ["Semua Sentimen", "positif", "negatif", "netral"]
 selected_sentimen = st.sidebar.selectbox("Pilih Sentimen:", sentimen_options)
 
 min_ulasan = st.sidebar.slider("Minimum Ulasan Toko Terbaik:", 1, 30, 10)
+st.sidebar.caption("Klik batang, kata, atau titik pada grafik untuk melihat ulasan di baliknya.")
 
 # --- FILTER DATA ---
 df_filtered = df_dash
@@ -156,11 +191,11 @@ with col3:
 
 st.markdown("---")
 
-# --- PLOTS ---
+# --- PLOTS BARIS ATAS ---
 col_left, col_right = st.columns(2)
 
 with col_left:
-    # Plot 1: Toko Terbaik
+    # Plot 1: Toko Terbaik (klik batang untuk melihat ulasan toko)
     df_valid_toko = df_dash[df_dash["nama_toko"] != TIDAK_TERDETEKSI]
     toko_counts = df_valid_toko["nama_toko"].value_counts()
     toko_filter_kpi = toko_counts[toko_counts >= min_ulasan].index
@@ -169,47 +204,70 @@ with col_left:
     if not df_best_toko.empty:
         try:
             toko_top = (
-                df_best_toko.groupby("nama_toko")["rating_average"].mean().reset_index()
-                .sort_values(by="rating_average", ascending=False).head(8)
+                df_best_toko.groupby("nama_toko")
+                .agg(rating_average=("rating_average", "mean"), jumlah_ulasan=("rating_average", "size"))
+                .reset_index()
+                .sort_values(by="rating_average", ascending=False)
+                .head(8)
             )
-            fig1, ax1 = plt.subplots(figsize=(10, 5.5))
-            sns.barplot(data=toko_top, x="rating_average", y="nama_toko", ax=ax1,
-                        palette="Blues_r", hue="nama_toko", legend=False)
-            ax1.set_title(f"Top 8 Toko Terbaik (Min {min_ulasan} Ulasan)", fontsize=14, fontweight="bold")
-            ax1.set_xlim(4.5, 5.05)
-            for i, v in enumerate(toko_top["rating_average"]):
-                ax1.text(v + 0.005, i, f"{v:.2f}", va="center", fontweight="bold")
-            st.pyplot(fig1)
-            plt.close(fig1)
+            fig1 = px.bar(
+                toko_top.sort_values("rating_average"),
+                x="rating_average", y="nama_toko", orientation="h",
+                color="rating_average", color_continuous_scale="Blues",
+                text=toko_top.sort_values("rating_average")["rating_average"].map("{:.2f}".format),
+                hover_data={"jumlah_ulasan": True, "rating_average": ":.2f"},
+                labels={"rating_average": "Rata-rata rating", "nama_toko": "Toko", "jumlah_ulasan": "Jumlah ulasan"},
+                title=f"Top 8 Toko Terbaik (Min {min_ulasan} Ulasan)",
+            )
+            fig1.update_traces(textposition="outside", cliponaxis=False)
+            fig1.update_xaxes(range=[4.5, 5.05])
+            ev1 = st.plotly_chart(rapikan(fig1), key="plot_toko_terbaik",
+                                  on_select="rerun", selection_mode="points",
+                                  use_container_width=True)
+            pts = titik_terpilih(ev1)
+            if pts:
+                toko = pts[0].get("y")
+                tampilkan_ulasan(f"Ulasan toko: {toko}", df_dash[df_dash["nama_toko"] == toko])
         except Exception as e:
             st.error(f"Gagal memuat visualisasi Toko Terbaik: {e}")
     else:
         st.warning("Data tidak mencukupi untuk visualisasi Toko Terbaik.")
 
 with col_right:
-    # Plot 2: Toko Bermasalah
+    # Plot 2: Toko Bermasalah (klik batang untuk melihat ulasan negatif toko)
     df_problematic = df_dash[(df_dash["sentimen"] == "negatif") & (df_dash["nama_toko"] != TIDAK_TERDETEKSI)]
     if not df_problematic.empty:
         try:
             toko_bad = df_problematic["nama_toko"].value_counts().reset_index().head(8)
             toko_bad.columns = ["nama_toko", "jumlah_negatif"]
-            fig2, ax2 = plt.subplots(figsize=(10, 5.5))
-            sns.barplot(data=toko_bad, x="jumlah_negatif", y="nama_toko", ax=ax2,
-                        palette="flare", hue="nama_toko", legend=False)
-            ax2.set_title("Top 8 Toko Bermasalah (Ulasan Negatif Terbanyak)", fontsize=14, fontweight="bold")
-            for i, v in enumerate(toko_bad["jumlah_negatif"]):
-                ax2.text(v + 0.1, i, f"{int(v)}", va="center", fontweight="bold")
-            st.pyplot(fig2)
-            plt.close(fig2)
+            toko_bad = toko_bad.sort_values("jumlah_negatif")
+            fig2 = px.bar(
+                toko_bad, x="jumlah_negatif", y="nama_toko", orientation="h",
+                color="jumlah_negatif", color_continuous_scale="Reds", text="jumlah_negatif",
+                labels={"jumlah_negatif": "Jumlah ulasan negatif", "nama_toko": "Toko"},
+                title="Top 8 Toko Bermasalah (Ulasan Negatif Terbanyak)",
+            )
+            fig2.update_traces(textposition="outside", cliponaxis=False)
+            ev2 = st.plotly_chart(rapikan(fig2), key="plot_toko_bermasalah",
+                                  on_select="rerun", selection_mode="points",
+                                  use_container_width=True)
+            pts = titik_terpilih(ev2)
+            if pts:
+                toko = pts[0].get("y")
+                tampilkan_ulasan(
+                    f"Ulasan negatif toko: {toko}",
+                    df_problematic[df_problematic["nama_toko"] == toko],
+                )
         except Exception as e:
             st.error(f"Gagal memuat visualisasi Toko Bermasalah: {e}")
     else:
         st.info("Tidak ada ulasan negatif terdeteksi.")
 
+# --- PLOTS BARIS BAWAH ---
 col_bot1, col_bot2 = st.columns(2)
 
 with col_bot1:
-    # Plot 3: Word Cloud
+    # Plot 3: Frekuensi Kata (pengganti word cloud agar bisa diklik)
     try:
         sentimen_wc = (
             "negatif" if selected_sentimen == "netral"
@@ -218,36 +276,58 @@ with col_bot1:
         kata_bersih = dapatkan_kata_bersih(df_filtered, sentimen_wc)
 
         if kata_bersih:
-            frekuensi_kata = Counter(kata_bersih)
-            colormap_wc = "flare" if sentimen_wc == "negatif" else "viridis"
-            wordcloud = WordCloud(width=600, height=350, background_color="white",
-                                  colormap=colormap_wc, max_words=60).generate_from_frequencies(frekuensi_kata)
-            fig3, ax3 = plt.subplots(figsize=(10, 6))
-            ax3.imshow(wordcloud, interpolation="bilinear")
-            ax3.set_title(f"Awan Kata Ulasan ({sentimen_wc.capitalize()})", fontsize=14, fontweight="bold")
-            ax3.axis("off")
-            st.pyplot(fig3)
-            plt.close(fig3)
+            top_kata = pd.DataFrame(Counter(kata_bersih).most_common(TOP_KATA), columns=["kata", "frekuensi"])
+            top_kata = top_kata.sort_values("frekuensi")
+            skala = "Reds" if sentimen_wc == "negatif" else "Viridis"
+            fig3 = px.bar(
+                top_kata, x="frekuensi", y="kata", orientation="h",
+                color="frekuensi", color_continuous_scale=skala,
+                labels={"frekuensi": "Frekuensi", "kata": "Kata"},
+                title=f"Kata Teratas Ulasan ({sentimen_wc.capitalize()})",
+            )
+            ev3 = st.plotly_chart(rapikan(fig3, 520), key="plot_kata",
+                                  on_select="rerun", selection_mode="points",
+                                  use_container_width=True)
+            pts = titik_terpilih(ev3)
+            if pts:
+                kata = pts[0].get("y")
+                df_kata = df_filtered[
+                    (df_filtered["sentimen"] == sentimen_wc)
+                    & df_filtered["teks_bersih"].str.contains(re.escape(str(kata)), case=False, na=False)
+                ]
+                tampilkan_ulasan(f"Ulasan yang memuat kata \"{kata}\"", df_kata)
         else:
-            st.info("Data ulasan tidak cukup untuk menampilkan Word Cloud.")
+            st.info("Data ulasan tidak cukup untuk menampilkan grafik kata.")
     except Exception as e:
-        st.error(f"Gagal memuat Word Cloud: {e}")
+        st.error(f"Gagal memuat grafik kata: {e}")
 
 with col_bot2:
-    # Plot 4: Boxplot
+    # Plot 4: Boxplot + titik (klik titik untuk melihat ulasan dengan rating dan sentimen itu)
     if not df_filtered.empty:
         try:
-            fig4, ax4 = plt.subplots(figsize=(10, 6))
-            sns.boxplot(data=df_filtered, x="sentimen", y="rating_average", ax=ax4,
-                        palette="Set2", hue="sentimen", legend=False, width=0.4)
             df_titik = df_filtered
             if len(df_titik) > MAX_TITIK_STRIP:
                 df_titik = df_titik.sample(n=MAX_TITIK_STRIP, random_state=42)
-            sns.stripplot(data=df_titik, x="sentimen", y="rating_average", ax=ax4,
-                          color="black", alpha=0.3, jitter=0.2, size=4)
-            ax4.set_title("Korelasi Rating Bintang vs Sentimen", fontsize=14, fontweight="bold")
-            ax4.set_ylim(2.8, 5.2)
-            st.pyplot(fig4)
-            plt.close(fig4)
+            fig4 = px.box(
+                df_titik, x="sentimen", y="rating_average", color="sentimen",
+                color_discrete_map=WARNA_SENTIMEN, points="all",
+                labels={"sentimen": "Sentimen", "rating_average": "Rating"},
+                title="Korelasi Rating Bintang vs Sentimen",
+                hover_data={"teks_asli": True},
+            )
+            fig4.update_traces(jitter=0.4, pointpos=0, marker=dict(size=5, opacity=0.4), boxpoints="all")
+            fig4.update_yaxes(range=[2.8, 5.2])
+            ev4 = st.plotly_chart(rapikan(fig4, 520), key="plot_boxplot",
+                                  on_select="rerun", selection_mode="points",
+                                  use_container_width=True)
+            pts = titik_terpilih(ev4)
+            if pts:
+                sent = pts[0].get("x")
+                rating = pts[0].get("y")
+                df_sel = df_filtered[
+                    (df_filtered["sentimen"] == sent)
+                    & ((df_filtered["rating_average"] - float(rating)).abs() < 0.05)
+                ]
+                tampilkan_ulasan(f"Ulasan {sent} dengan rating sekitar {float(rating):.2f}", df_sel)
         except Exception as e:
             st.error(f"Gagal memuat visualisasi Korelasi: {e}")
