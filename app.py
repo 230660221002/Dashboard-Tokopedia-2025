@@ -278,7 +278,7 @@ with col_left:
         st.warning("Data tidak mencukupi untuk visualisasi Toko Terbaik.")
 
 with col_right:
-    # Plot 2: Toko Bermasalah (klik batang untuk melihat ulasan negatif toko)
+    # Plot 2: Toko Bermasalah
     df_problematic = df_dash[(df_dash["sentimen"] == "negatif") & (df_dash["nama_toko"] != TIDAK_TERDETEKSI)]
     if not df_problematic.empty:
         try:
@@ -292,16 +292,7 @@ with col_right:
                 title="Top 8 Toko Bermasalah (Ulasan Negatif Terbanyak)",
             )
             fig2.update_traces(textposition="outside", cliponaxis=False)
-            ev2 = st.plotly_chart(rapikan(fig2), key="plot_toko_bermasalah",
-                                  on_select="rerun", selection_mode="points",
-                                  use_container_width=True)
-            pts = titik_terpilih(ev2)
-            if pts:
-                toko = pts[0].get("y")
-                tampilkan_ulasan(
-                    f"Ulasan negatif toko: {toko}",
-                    df_problematic[df_problematic["nama_toko"] == toko],
-                )
+            st.plotly_chart(rapikan(fig2), key="plot_toko_bermasalah", use_container_width=True)
         except Exception as e:
             st.error(f"Gagal memuat visualisasi Toko Bermasalah: {e}")
     else:
