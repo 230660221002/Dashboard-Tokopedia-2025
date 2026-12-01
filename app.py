@@ -207,12 +207,6 @@ sentimen_options = ["Semua Sentimen", "positif", "negatif", "netral"]
 selected_sentimen = st.sidebar.selectbox("Pilih Sentimen:", sentimen_options)
 
 min_ulasan = st.sidebar.slider("Minimum Ulasan Toko Terbaik:", 1, 30, 10)
-st.sidebar.caption("Klik batang atau titik pada grafik untuk melihat ulasan di baliknya.")
-with st.sidebar.expander("Info kolom dataset"):
-    kolom_csv = baca_nama_kolom(path_data)
-    terdeteksi = tentukan_kolom_ulasan(kolom_csv)
-    st.write("Kolom di CSV:", kolom_csv)
-    st.write("Kolom ulasan pembeli terdeteksi:", terdeteksi or "tidak ada")
 
 # --- FILTER DATA ---
 df_filtered = df_dash
