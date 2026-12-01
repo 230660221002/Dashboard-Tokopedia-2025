@@ -166,7 +166,6 @@ sentimen_options = ["Semua Sentimen", "positif", "negatif", "netral"]
 selected_sentimen = st.sidebar.selectbox("Pilih Sentimen:", sentimen_options)
 
 min_ulasan = st.sidebar.slider("Minimum Ulasan Toko Terbaik:", 1, 30, 10)
-st.sidebar.caption("Klik batang, kata, atau titik pada grafik untuk melihat ulasan di baliknya.")
 
 # --- FILTER DATA ---
 df_filtered = df_dash
