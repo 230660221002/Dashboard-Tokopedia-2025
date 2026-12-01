@@ -9,10 +9,17 @@ import matplotlib
 import matplotlib.pyplot as plt
 import pandas as pd
 import plotly.express as px
+from matplotlib.colors import LinearSegmentedColormap
 import streamlit as st
 from wordcloud import WordCloud
 
 matplotlib.use("Agg")
+
+# Tiruan colormap "flare" milik seaborn (tanpa perlu memasang seaborn)
+COLORMAP_FLARE = LinearSegmentedColormap.from_list(
+    "flare_mirip",
+    ["#edb081", "#e98d6b", "#e3685c", "#d14a61", "#b13c6c", "#8f3371", "#6c2b6d"],
+)
 
 st.set_page_config(page_title="Dashboard Tokopedia 2025", layout="wide")
 
@@ -20,6 +27,12 @@ st.set_page_config(page_title="Dashboard Tokopedia 2025", layout="wide")
 GDRIVE_FILE_ID = "1B1jHhgwXJ62eIs9SzeoyCSpCwbbJcuHp"
 DATA_LOKAL = ["dataset_bersih_tokopedia_2025.csv", "data/dataset_bersih_tokopedia_2025.csv"]
 KOLOM_WAJIB = ["rating_average", "teks_asli", "teks_bersih", "sentimen"]
+# Kolom ulasan pembeli dicari otomatis dari nama-nama di bawah. Jika nama kolom di CSV kamu
+# berbeda, tambahkan di sini (urutan = prioritas).
+KOLOM_ULASAN_KANDIDAT = [
+    "ulasan_pembeli", "review_pembeli", "ulasan", "review", "review_text", "teks_ulasan",
+    "komentar", "comment", "isi_ulasan", "message", "teks_review", "content",
+]
 MAX_BARIS = 150_000      # batas baris agar muat di RAM Streamlit Cloud, isi 0 untuk semua
 MAX_TITIK_STRIP = 2_000  # batas titik pada plot sebaran agar halaman tidak berat
 MAX_BARIS_WC = 20_000    # batas baris untuk hitung frekuensi kata
@@ -57,12 +70,34 @@ def cari_path_data():
     return unduh_gdrive(GDRIVE_FILE_ID)
 
 
+@st.cache_data(show_spinner=False)
+def baca_nama_kolom(path):
+    return pd.read_csv(path, nrows=0).columns.tolist()
+
+
+def tentukan_kolom_ulasan(semua_kolom):
+    """Cari kolom ulasan pembeli (bukan balasan penjual) berdasarkan nama kolom."""
+    peta = {k.strip().lower(): k for k in semua_kolom}
+    for kandidat in KOLOM_ULASAN_KANDIDAT:
+        if kandidat in peta and peta[kandidat] not in KOLOM_WAJIB:
+            return peta[kandidat]
+    return None
+
+
 @st.cache_data(show_spinner="Memuat dataset...")
 def load_data(path):
+    kolom_ulasan = tentukan_kolom_ulasan(baca_nama_kolom(path))
+    kolom_baca = KOLOM_WAJIB + ([kolom_ulasan] if kolom_ulasan else [])
     potongan = []
-    for ch in pd.read_csv(path, usecols=KOLOM_WAJIB, chunksize=100_000):
+    for ch in pd.read_csv(path, usecols=kolom_baca, chunksize=100_000):
         ch["teks_asli"] = ch["teks_asli"].astype(str).str.slice(0, 300)
         ch["teks_bersih"] = ch["teks_bersih"].astype(str).str.slice(0, 300)
+        if kolom_ulasan:
+            ch["ulasan_pembeli"] = ch[kolom_ulasan].astype(str).str.slice(0, 300)
+            if kolom_ulasan != "ulasan_pembeli":
+                ch = ch.drop(columns=[kolom_ulasan])
+        else:
+            ch["ulasan_pembeli"] = ""
         potongan.append(ch)
     df = pd.concat(potongan, ignore_index=True)
 
@@ -139,9 +174,15 @@ def tampilkan_ulasan(judul, dataframe):
         c1.metric("Jumlah ulasan", f"{len(dataframe):,}")
         c2.metric("Rata-rata rating", f"{dataframe['rating_average'].mean():.2f}")
         c3.metric("Sentimen dominan", dataframe["sentimen"].mode().iloc[0].capitalize())
-        contoh = dataframe[["sentimen", "rating_average", "teks_asli"]].head(MAX_CONTOH)
-        contoh.columns = ["Sentimen", "Rating", "Ulasan"]
+        ada_pembeli = dataframe["ulasan_pembeli"].str.strip().ne("").any()
+        kolom = ["sentimen", "rating_average"] + (["ulasan_pembeli"] if ada_pembeli else []) + ["teks_asli"]
+        contoh = dataframe[kolom].head(MAX_CONTOH).rename(columns={
+            "sentimen": "Sentimen", "rating_average": "Rating",
+            "ulasan_pembeli": "Ulasan Pembeli", "teks_asli": "Balasan Penjual",
+        })
         st.dataframe(contoh, use_container_width=True, hide_index=True)
+        if not ada_pembeli:
+            st.caption("Kolom ulasan pembeli tidak ditemukan di dataset, jadi hanya balasan penjual yang tersedia.")
 
 
 def rapikan(fig, tinggi=420):
@@ -166,6 +207,12 @@ sentimen_options = ["Semua Sentimen", "positif", "negatif", "netral"]
 selected_sentimen = st.sidebar.selectbox("Pilih Sentimen:", sentimen_options)
 
 min_ulasan = st.sidebar.slider("Minimum Ulasan Toko Terbaik:", 1, 30, 10)
+st.sidebar.caption("Klik batang atau titik pada grafik untuk melihat ulasan di baliknya.")
+with st.sidebar.expander("Info kolom dataset"):
+    kolom_csv = baca_nama_kolom(path_data)
+    terdeteksi = tentukan_kolom_ulasan(kolom_csv)
+    st.write("Kolom di CSV:", kolom_csv)
+    st.write("Kolom ulasan pembeli terdeteksi:", terdeteksi or "tidak ada")
 
 # --- FILTER DATA ---
 df_filtered = df_dash
@@ -280,7 +327,7 @@ with col_bot1:
 
         if kata_bersih:
             frekuensi_kata = Counter(kata_bersih)
-            colormap_wc = "flare" if sentimen_wc == "negatif" else "viridis"
+            colormap_wc = COLORMAP_FLARE if sentimen_wc == "negatif" else "viridis"
             wordcloud = WordCloud(width=600, height=350, background_color="white",
                                   colormap=colormap_wc, max_words=60).generate_from_frequencies(frekuensi_kata)
             fig3, ax3 = plt.subplots(figsize=(10, 6))
@@ -306,7 +353,7 @@ with col_bot2:
                 color_discrete_map=WARNA_SENTIMEN, points="all",
                 labels={"sentimen": "Sentimen", "rating_average": "Rating"},
                 title="Korelasi Rating Bintang vs Sentimen",
-                hover_data={"teks_asli": True},
+                hover_data={"ulasan_pembeli" if df_titik["ulasan_pembeli"].str.strip().ne("").any() else "teks_asli": True},
             )
             fig4.update_traces(jitter=0.4, pointpos=0, marker=dict(size=5, opacity=0.4), boxpoints="all")
             fig4.update_yaxes(range=[2.8, 5.2])
